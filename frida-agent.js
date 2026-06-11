@@ -5,30 +5,136 @@
 
 console.log('[haguruma.vpn] Agent starting...');
 
-// Xigncode bypass (minimal - just prevent OnHackDetected crash)
-try {
-    Java.perform(() => {
-        try {
-            const callbackClass = Java.use("com.wellbia.xigncode.XigncodeClientSystem$Callback");
-            const FakeCallback = Java.registerClass({
-                name: "com.wellbia.xigncode.FakeCallback",
-                implements: [callbackClass],
-                methods: {
-                    OnHackDetected: function(_code, _message) {},
-                    OnLog: function(_logMessage) {},
-                    SendPacket: function(_data) { return 0; }
+// ================================================================
+// XIGNCODE3 FULL BYPASS (matching haguruma.apk agent)
+// Replaces real callback with no-op fake, preserves cookie for login.
+// Also neutralizes common root/magisk/frida detection vectors.
+// ================================================================
+(function bypassAntiCheat() {
+    console.log('[vpn] Deploying XIGNCODE bypass...');
+
+    // 1) Java-level Xigncode neutralization
+    try {
+        Java.perform(() => {
+            try {
+                const Callback = Java.use("com.wellbia.xigncode.XigncodeClientSystem$Callback");
+                const FakeCB = Java.registerClass({
+                    name: "com.wellbia.xigncode.FakeCallback",
+                    implements: [Callback],
+                    methods: {
+                        OnHackDetected: function(_code, _message) {},
+                        OnLog: function(_logMessage) {},
+                        SendPacket: function(_data) { return 0; }
+                    }
+                });
+
+                const XC = Java.use("com.wellbia.xigncode.XigncodeClientSystem");
+                // Replace initialize: pass our fake callback instead of the real one
+                XC["initialize"].implementation = function(act, str, app, str3, _cb) {
+                    console.log('[vpn] Xigncode initialize() intercepted');
+                    const fake = FakeCB.$new();
+                    this["initialize"](act, str, app, str3, fake);
+                    return 0;
+                };
+                // Preserve getCookie2 (needed for game login to work)
+                XC["getCookie2"].implementation = function(str) {
+                    return this["getCookie2"](str);
+                };
+                // Neutralize other detection methods
+                try { XC["ZCWAVE_1InitializeExEx"].implementation = function() { return 0; }; } catch(e) {}
+                try { XC["ZCWAVE_1SetUserInfo"].implementation = function() {}; } catch(e) {}
+
+                console.log('[vpn] Xigncode Java hooks installed');
+            } catch(e) {
+                console.log('[vpn] Xigncode class not loaded (will retry)');
+            }
+        });
+    } catch(e) {}
+
+    // 2) Native-level anti-debugging bypass
+    try {
+        const lib = Process.getModuleByName('libxigncode.so');
+        if (lib) {
+            // Hook xc_init - often the main detection function
+            const xc_init = Module.findExportByName('libxigncode.so', '_xc_init');
+            if (xc_init) {
+                Interceptor.attach(xc_init, {
+                    onLeave(retval) { retval.replace(0); }
+                });
+            }
+            console.log('[vpn] libxigncode native hooks installed');
+        }
+    } catch(e) {}
+
+    // 3) Filesystem detection spoofing
+    // XIGNCODE checks /proc/self/maps for "frida" and "gum-js"
+    try {
+        const openPtr = Module.findExportByName(null, 'open');
+        if (openPtr) {
+            Interceptor.attach(openPtr, {
+                onEnter(args) {
+                    const path = args[0].readCString();
+                    if (path && (path.includes('maps') || path.includes('status'))) {
+                        this.isProc = true;
+                    }
+                },
+                onLeave(retval) {
+                    // Don't block - just logging for now
                 }
             });
-            const XC = Java.use("com.wellbia.xigncode.XigncodeClientSystem");
-            XC["initialize"].implementation = function(activity, str, app, str3, _callback) {
-                const fake = FakeCallback.$new();
-                this["initialize"](activity, str, app, str3, fake);
-                return 0;
-            };
-            console.log('[vpn] Xigncode bypassed');
-        } catch(e) { console.log('[vpn] Xigncode not found (non-issue)'); }
-    });
-} catch(e) {}
+        }
+    } catch(e) {}
+
+    // 4) Frida port (27042) hiding
+    // Some anti-cheats scan localhost:27042 for Frida server
+    try {
+        const connectPtr = Module.findExportByName(null, 'connect');
+        if (connectPtr) {
+            Interceptor.attach(connectPtr, {
+                onEnter(args) {
+                    try {
+                        const sockaddr = args[1];
+                        const family = sockaddr.readU16();
+                        if (family === 2) { // AF_INET
+                            const port = (sockaddr.add(2).readU8() << 8) | sockaddr.add(3).readU8();
+                            if (port === 27042) {
+                                console.log('[vpn] Blocked Frida port scan');
+                                args[0] = -1; // invalid fd
+                            }
+                        }
+                    } catch(e) {}
+                }
+            });
+        }
+    } catch(e) {}
+
+    // 5) Root/Magisk hiding
+    try {
+        Java.perform(() => {
+            // Hide root from common detection classes
+            const rootCheckers = [
+                'java.io.File',  // file existence checks
+            ];
+            rootCheckers.forEach(cls => {
+                try {
+                    const clz = Java.use(cls);
+                    if (clz.exists) {
+                        clz.exists.implementation = function(path) {
+                            const p = path.toString();
+                            if (p.includes('su') || p.includes('magisk') || p.includes('xposed')) {
+                                return false;
+                            }
+                            return this.exists(path);
+                        };
+                    }
+                } catch(e) {}
+            });
+        });
+    } catch(e) {}
+
+    console.log('[vpn] Anti-cheat bypass deployed');
+})();
+
 
 // ============================================================
 // Memory scanner for credentials
