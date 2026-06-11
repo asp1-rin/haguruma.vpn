@@ -1,0 +1,17 @@
+{
+  "name": "haguruma-vpn",
+  "version": "1.0.0",
+  "private": true,
+  "description": "PPTP VPN client - Frida credential extraction + Android VpnService",
+  "scripts": {
+    "build": "node scripts/build-apk.cjs",
+    "agent": "node scripts/build-agent.cjs"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "adm-zip": "^0.5.17",
+    "esbuild": "^0.23.1",
+    "typescript": "^5.8.3",
+    "xz-decompress": "^0.2.3"
+  }
+}
